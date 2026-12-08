@@ -31,8 +31,8 @@ jobs:
               applicationId 'com.mio.optimizador'
               minSdk 26
               targetSdk 34
-              versionCode 1
-              versionName '1.0'
+              versionCode 2
+              versionName '2.0'
             }
             compileOptions { encoding 'UTF-8' }
           }
@@ -40,7 +40,14 @@ jobs:
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-            <application android:label="Optimizador"
+            <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+            <queries>
+              <intent>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+              </intent>
+            </queries>
+            <application android:label="Modo Juego"
               android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
@@ -57,9 +64,11 @@ jobs:
 
           import android.app.*;
           import android.content.*;
+          import android.content.pm.ResolveInfo;
           import android.os.*;
           import android.provider.Settings;
           import android.widget.*;
+          import java.util.List;
 
           public class MainActivity extends Activity {
             private TextView estado;
@@ -73,42 +82,67 @@ jobs:
               estado = new TextView(this);
               estado.setTextSize(18);
               caja.addView(estado);
-              boton("Liberar espacio", Settings.ACTION_INTERNAL_STORAGE_SETTINGS);
-              boton("Quitar apps que no uso", Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS);
-              boton("Ver consumo de batería", Intent.ACTION_POWER_USAGE_SUMMARY);
-              boton("Ahorro de batería", Settings.ACTION_BATTERY_SAVER_SETTINGS);
-              boton("Pantalla y fluidez", Settings.ACTION_DISPLAY_SETTINGS);
-              ScrollView s = new ScrollView(this);
-              s.addView(caja);
-              setContentView(s);
+              boton("Elegir juego", this::elegir);
+              boton("JUGAR", this::jugar);
+              boton("Terminar modo juego", () -> molestar(NotificationManager.INTERRUPTION_FILTER_ALL));
+              setContentView(caja);
             }
 
-            private void boton(String texto, String accion) {
+            private void boton(String texto, Runnable accion) {
               Button x = new Button(this);
               x.setText(texto);
-              x.setOnClickListener(v -> {
-                try { startActivity(new Intent(accion)); }
-                catch (Exception e) {
-                  Toast.makeText(this, "No disponible en este teléfono", Toast.LENGTH_SHORT).show();
-                }
-              });
+              x.setOnClickListener(v -> accion.run());
               caja.addView(x);
+            }
+
+            private void elegir() {
+              Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+              List<ResolveInfo> apps = getPackageManager().queryIntentActivities(i, 0);
+              apps.sort(new ResolveInfo.DisplayNameComparator(getPackageManager()));
+              String[] nombres = new String[apps.size()];
+              for (int n = 0; n < nombres.length; n++)
+                nombres[n] = apps.get(n).loadLabel(getPackageManager()).toString();
+              new AlertDialog.Builder(this).setItems(nombres, (d, n) -> {
+                getPreferences(0).edit()
+                  .putString("juego", apps.get(n).activityInfo.packageName)
+                  .putString("nombre", nombres[n]).apply();
+                mostrar();
+              }).show();
+            }
+
+            private boolean molestar(int filtro) {
+              NotificationManager nm = getSystemService(NotificationManager.class);
+              if (!nm.isNotificationPolicyAccessGranted()) {
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                return false;
+              }
+              nm.setInterruptionFilter(filtro);
+              return true;
+            }
+
+            private float temperatura() {
+              Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+              return bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+            }
+
+            private void jugar() {
+              Intent juego = getPackageManager().getLaunchIntentForPackage(
+                getPreferences(0).getString("juego", ""));
+              if (juego == null) { elegir(); return; }
+              if (!molestar(NotificationManager.INTERRUPTION_FILTER_PRIORITY)) return;
+              if (temperatura() >= 40)
+                Toast.makeText(this, "Teléfono caliente, puede ir lento", Toast.LENGTH_LONG).show();
+              startActivity(juego);
+            }
+
+            private void mostrar() {
+              estado.setText("Juego: " + getPreferences(0).getString("nombre", "ninguno")
+                + "\nTemperatura: " + temperatura() + " °C\n");
             }
 
             @Override protected void onResume() {
               super.onResume();
-              StatFs d = new StatFs(Environment.getDataDirectory().getPath());
-              ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
-              ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
-              Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-              int nivel = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
-              float temp = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
-              double gb = 1e9;
-              estado.setText(String.format(
-                "Espacio libre: %.1f de %.1f GB\nRAM disponible: %.1f de %.1f GB\nBatería: %d%%\nTemperatura: %.1f °C\n\n%s\n",
-                d.getAvailableBytes() / gb, d.getTotalBytes() / gb,
-                m.availMem / gb, m.totalMem / gb, nivel, temp,
-                temp >= 40 ? "Está caliente: déjalo enfriar antes de jugar." : "Temperatura bien para jugar."));
+              mostrar();
             }
           }
           EOF
