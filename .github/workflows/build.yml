@@ -29,10 +29,10 @@ jobs:
             compileSdk 34
             defaultConfig {
               applicationId 'com.mio.optimizador'
-              minSdk 26
+              minSdk 30
               targetSdk 34
-              versionCode 2
-              versionName '2.0'
+              versionCode 3
+              versionName '3.0'
             }
             compileOptions { encoding 'UTF-8' }
           }
@@ -41,13 +41,17 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+            <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+            <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
             <queries>
               <intent>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
               </intent>
             </queries>
-            <application android:label="Modo Juego"
+            <application android:label="Optimizador"
               android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
               <activity android:name=".MainActivity" android:exported="true">
                 <intent-filter>
@@ -55,8 +59,57 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
+              <service android:name=".Vigia" android:foregroundServiceType="specialUse">
+                <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                  android:value="aviso de temperatura al jugar"/>
+              </service>
             </application>
           </manifest>
+          EOF
+
+          cat > app/src/main/java/com/mio/optimizador/Vigia.java <<'EOF'
+          package com.mio.optimizador;
+
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.widget.Toast;
+
+          public class Vigia extends Service {
+            private final Handler h = new Handler(Looper.getMainLooper());
+            private final Runnable revisar = new Runnable() {
+              public void run() {
+                if (temp(Vigia.this) >= 40)
+                  Toast.makeText(Vigia.this, "Teléfono caliente, descansa un poco", Toast.LENGTH_LONG).show();
+                h.postDelayed(this, 60000);
+              }
+            };
+
+            static float temp(Context c) {
+              Intent b = c.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+              return b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+            }
+
+            static double libre() {
+              return new StatFs(Environment.getDataDirectory().getPath()).getAvailableBytes() / 1e9;
+            }
+
+            @Override public int onStartCommand(Intent i, int f, int id) {
+              getSystemService(NotificationManager.class).createNotificationChannel(
+                new NotificationChannel("v", "Modo juego", NotificationManager.IMPORTANCE_LOW));
+              startForeground(1, new Notification.Builder(this, "v")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Modo juego activo").build());
+              if (libre() < 5)
+                Toast.makeText(this, "Queda poco espacio", Toast.LENGTH_LONG).show();
+              h.removeCallbacks(revisar);
+              h.post(revisar);
+              return START_NOT_STICKY;
+            }
+
+            @Override public void onDestroy() { h.removeCallbacks(revisar); }
+            @Override public IBinder onBind(Intent i) { return null; }
+          }
           EOF
 
           cat > app/src/main/java/com/mio/optimizador/MainActivity.java <<'EOF'
@@ -65,10 +118,12 @@ jobs:
           import android.app.*;
           import android.content.*;
           import android.content.pm.ResolveInfo;
+          import android.net.Uri;
           import android.os.*;
           import android.provider.Settings;
           import android.widget.*;
-          import java.util.List;
+          import java.io.File;
+          import java.util.*;
 
           public class MainActivity extends Activity {
             private TextView estado;
@@ -84,8 +139,19 @@ jobs:
               caja.addView(estado);
               boton("Elegir juego", this::elegir);
               boton("JUGAR", this::jugar);
-              boton("Terminar modo juego", () -> molestar(NotificationManager.INTERRUPTION_FILTER_ALL));
-              setContentView(caja);
+              boton("Terminar modo juego", () -> {
+                stopService(new Intent(this, Vigia.class));
+                molestar(NotificationManager.INTERRUPTION_FILTER_ALL);
+              });
+              boton("Buscar archivos grandes y APK", this::buscar);
+              boton("Mis apps", () -> abrir(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS));
+              boton("Consumo de batería", () -> abrir(Intent.ACTION_POWER_USAGE_SUMMARY));
+              boton("Pantalla y fluidez", () -> abrir(Settings.ACTION_DISPLAY_SETTINGS));
+              ScrollView s = new ScrollView(this);
+              s.addView(caja);
+              setContentView(s);
+              if (Build.VERSION.SDK_INT >= 33)
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
             }
 
             private void boton(String texto, Runnable accion) {
@@ -94,6 +160,13 @@ jobs:
               x.setOnClickListener(v -> accion.run());
               caja.addView(x);
             }
+
+            private void abrir(String accion) {
+              try { startActivity(new Intent(accion)); }
+              catch (Exception e) { aviso("No disponible"); }
+            }
+
+            private void aviso(String t) { Toast.makeText(this, t, Toast.LENGTH_LONG).show(); }
 
             private void elegir() {
               Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -113,16 +186,11 @@ jobs:
             private boolean molestar(int filtro) {
               NotificationManager nm = getSystemService(NotificationManager.class);
               if (!nm.isNotificationPolicyAccessGranted()) {
-                startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                abrir(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
                 return false;
               }
               nm.setInterruptionFilter(filtro);
               return true;
-            }
-
-            private float temperatura() {
-              Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-              return bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
             }
 
             private void jugar() {
@@ -130,14 +198,57 @@ jobs:
                 getPreferences(0).getString("juego", ""));
               if (juego == null) { elegir(); return; }
               if (!molestar(NotificationManager.INTERRUPTION_FILTER_PRIORITY)) return;
-              if (temperatura() >= 40)
-                Toast.makeText(this, "Teléfono caliente, puede ir lento", Toast.LENGTH_LONG).show();
+              startForegroundService(new Intent(this, Vigia.class));
               startActivity(juego);
             }
 
+            private void buscar() {
+              if (!Environment.isExternalStorageManager()) {
+                startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                  Uri.parse("package:" + getPackageName())));
+                return;
+              }
+              aviso("Buscando...");
+              new Thread(() -> {
+                List<File> lista = new ArrayList<>();
+                recorrer(Environment.getExternalStorageDirectory(), lista);
+                lista.sort((a, c) -> Long.compare(c.length(), a.length()));
+                runOnUiThread(() -> listar(lista));
+              }).start();
+            }
+
+            private void recorrer(File carpeta, List<File> lista) {
+              File[] hijos = carpeta.listFiles();
+              if (hijos == null) return;
+              for (File f : hijos) {
+                if (f.isDirectory()) {
+                  if (!f.getName().equals("Android")) recorrer(f, lista);
+                } else if (f.length() > 50_000_000 || f.getName().toLowerCase().endsWith(".apk"))
+                  lista.add(f);
+              }
+            }
+
+            private void listar(List<File> lista) {
+              if (isFinishing()) return;
+              if (lista.isEmpty()) { aviso("No encontré nada"); return; }
+              String[] n = new String[Math.min(40, lista.size())];
+              for (int i = 0; i < n.length; i++)
+                n[i] = lista.get(i).length() / 1000000 + " MB - " + lista.get(i).getName();
+              new AlertDialog.Builder(this).setItems(n, (d, i) ->
+                new AlertDialog.Builder(this)
+                  .setTitle("¿Borrar para siempre?")
+                  .setMessage(lista.get(i).getPath())
+                  .setPositiveButton("Borrar", (x, y) -> {
+                    aviso(lista.get(i).delete() ? "Borrado" : "No se pudo borrar");
+                    mostrar();
+                  })
+                  .setNegativeButton("Cancelar", null).show()
+              ).show();
+            }
+
             private void mostrar() {
-              estado.setText("Juego: " + getPreferences(0).getString("nombre", "ninguno")
-                + "\nTemperatura: " + temperatura() + " °C\n");
+              estado.setText(String.format("Juego: %s\nTemperatura: %.1f °C\nEspacio libre: %.1f GB\n",
+                getPreferences(0).getString("nombre", "ninguno"), Vigia.temp(this), Vigia.libre()));
             }
 
             @Override protected void onResume() {
