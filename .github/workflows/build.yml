@@ -1,0 +1,119 @@
+name: Compilar APK
+on: [push, workflow_dispatch]
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Crear proyecto
+        run: |
+          mkdir -p app/src/main/java/com/mio/optimizador
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.mio.optimizador'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.mio.optimizador'
+              minSdk 26
+              targetSdk 34
+              versionCode 1
+              versionName '1.0'
+            }
+            compileOptions { encoding 'UTF-8' }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Optimizador"
+              android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/mio/optimizador/MainActivity.java <<'EOF'
+          package com.mio.optimizador;
+
+          import android.app.*;
+          import android.content.*;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+            private TextView estado;
+            private LinearLayout caja;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              caja = new LinearLayout(this);
+              caja.setOrientation(LinearLayout.VERTICAL);
+              caja.setPadding(48, 96, 48, 48);
+              estado = new TextView(this);
+              estado.setTextSize(18);
+              caja.addView(estado);
+              boton("Liberar espacio", Settings.ACTION_INTERNAL_STORAGE_SETTINGS);
+              boton("Quitar apps que no uso", Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS);
+              boton("Ver consumo de batería", Intent.ACTION_POWER_USAGE_SUMMARY);
+              boton("Ahorro de batería", Settings.ACTION_BATTERY_SAVER_SETTINGS);
+              boton("Pantalla y fluidez", Settings.ACTION_DISPLAY_SETTINGS);
+              ScrollView s = new ScrollView(this);
+              s.addView(caja);
+              setContentView(s);
+            }
+
+            private void boton(String texto, String accion) {
+              Button x = new Button(this);
+              x.setText(texto);
+              x.setOnClickListener(v -> {
+                try { startActivity(new Intent(accion)); }
+                catch (Exception e) {
+                  Toast.makeText(this, "No disponible en este teléfono", Toast.LENGTH_SHORT).show();
+                }
+              });
+              caja.addView(x);
+            }
+
+            @Override protected void onResume() {
+              super.onResume();
+              StatFs d = new StatFs(Environment.getDataDirectory().getPath());
+              ActivityManager.MemoryInfo m = new ActivityManager.MemoryInfo();
+              ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
+              Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+              int nivel = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, 0);
+              float temp = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+              double gb = 1e9;
+              estado.setText(String.format(
+                "Espacio libre: %.1f de %.1f GB\nRAM disponible: %.1f de %.1f GB\nBatería: %d%%\nTemperatura: %.1f °C\n\n%s\n",
+                d.getAvailableBytes() / gb, d.getTotalBytes() / gb,
+                m.availMem / gb, m.totalMem / gb, nivel, temp,
+                temp >= 40 ? "Está caliente: déjalo enfriar antes de jugar." : "Temperatura bien para jugar."));
+            }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: optimizador-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
